@@ -1,0 +1,102 @@
+name: Automerge Dependabot pull requests
+
+on:
+  schedule:
+    - cron: "17 12 * * *" # Daily, after Friday's 08:00 UTC Dependabot updates.
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency: automerge-dependabot
+
+jobs:
+  generate-matrix:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.generate-matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Generate repository matrix
+        id: generate-matrix
+        run: bash .github/scripts/repository-matrix.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  automerge:
+    needs: generate-matrix
+    if: >-
+      github.event.repository.fork == false &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      needs.generate-matrix.outputs.matrix != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        repository: ${{ fromJSON(needs.generate-matrix.outputs.matrix) }}
+    steps:
+      - name: Automerge Dependabot pull requests
+        env:
+          GH_REPO: ${{ matrix.repository }}
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+        shell: bash -euo pipefail {0}
+        run: |
+          : "${GH_TOKEN:?SYNC_TOKEN is not set}"
+          # shellcheck disable=SC2016 # GitHub expands the GraphQL variables.
+          gh api graphql --paginate -F owner='{owner}' -F repo='{repo}' -f query='
+            query($owner: String!, $repo: String!, $endCursor: String) {
+              repository(owner: $owner, name: $repo) {
+                pullRequests(states: OPEN, first: 100, after: $endCursor) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes {
+                    number headRefOid isDraft isCrossRepository
+                    author { __typename login }
+                    statusCheckRollup { state }
+                    autoMergeRequest { enabledAt }
+                  }
+                }
+              }
+            }' | jq -r '
+              .data.repository.pullRequests.nodes[]
+              | select(.author.__typename == "Bot" and .author.login == "dependabot")
+              | select(.isDraft == false and .isCrossRepository == false)
+              | [.number, .headRefOid, (.statusCheckRollup.state // "SUCCESS"), (.autoMergeRequest != null)]
+              | @tsv' > "${RUNNER_TEMP}/pulls"
+
+          failed=0
+          while read -r number sha checks enabled; do
+            # GitHub can merge immediately even if non-required checks fail.
+            if [[ "$checks" == PENDING || "$checks" == EXPECTED ]]; then
+              continue
+            elif [[ "$checks" != SUCCESS ]]; then
+              echo "::error::Checks failed for ${GH_REPO}#${number}"
+              failed=1
+            elif [[ "$enabled" == false ]] && ! gh pr merge "$number" --auto --merge --match-head-commit "$sha"; then
+              echo "::error::Could not automerge ${GH_REPO}#${number}"
+              failed=1
+            fi
+          done < "${RUNNER_TEMP}/pulls"
+          exit "$failed"
+
+  report-failure:
+    needs: [generate-matrix, automerge]
+    if: >-
+      github.event.repository.fork == false && !cancelled() &&
+      (failure() || needs.automerge.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close failure issue
+        uses: Homebrew/actions/create-or-update-issue@b5774e604ae5b43db5b6eb59a831cb604f1ce660 # 2026.12.07.1
+        with:
+          title: ${{ github.workflow }} failed
+          body: |
+            [Run #${{ github.run_number }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}) failed.
+          update-existing: ${{ contains(needs.*.result, 'failure') }}
+          close-existing: ${{ needs.automerge.result == 'success' }}
+          close-from-author: github-actions[bot]
