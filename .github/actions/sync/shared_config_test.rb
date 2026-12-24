@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "json"
 require "minitest/autorun"
 require "open3"
 require "tmpdir"
@@ -100,6 +101,10 @@ class SharedConfigTest < Minitest::Test
                              .find { |step| step.fetch("name") == "Push sync branch" }
                              .fetch("run")
 
+    output, status = Open3.capture2e({ "GH_TOKEN" => "" }, "bash", "-euo", "pipefail", "-c", push_branch_script)
+    refute_predicate status, :success?
+    assert_includes output, "SYNC_TOKEN is not set"
+
     [false, true].each do |existing_branch|
       Dir.mktmpdir do |directory|
         output, error, status = Open3.capture3(
@@ -140,7 +145,60 @@ class SharedConfigTest < Minitest::Test
     end
   end
 
+  def test_automerge_only_merges_ready_dependabot_pull_requests
+    pull = {
+      author:            { __typename: "Bot", login: "dependabot" },
+      number:            1,
+      headRefOid:        "abc",
+      isCrossRepository: false,
+      isDraft:           false,
+      statusCheckRollup: { state: "SUCCESS" },
+    }
+    output, status = run_automerge(
+      pull,
+      pull.merge(number: 2, author: { __typename: "User", login: "dependabot" }),
+      pull.merge(number: 3, author: { __typename: "Bot", login: "another-bot" }),
+      pull.merge(number: 4, isCrossRepository: true),
+      pull.merge(number: 5, isDraft: true),
+      pull.merge(number: 6, statusCheckRollup: { state: "PENDING" }),
+      pull.merge(number: 7, autoMergeRequest: { enabledAt: "today" }),
+      pull.merge(number: 8, headRefOid: "def", statusCheckRollup: nil),
+    )
+    assert_predicate status, :success?, output
+    assert_equal ["pr merge 1 --auto --merge --match-head-commit abc",
+                  "pr merge 8 --auto --merge --match-head-commit def"], output.lines(chomp: true)
+
+    output, status = run_automerge(pull.merge(statusCheckRollup: { state: "FAILURE" }))
+    refute_predicate status, :success?
+    refute_includes output, "pr merge"
+
+    output, status = run_automerge(pull.merge(number: 9), pull, fail_on: 9)
+    refute_predicate status, :success?
+    assert_includes output, "pr merge 1 "
+  end
+
   private
+
+  def run_automerge(*pulls, fail_on: nil)
+    script = YAML.safe_load_file(Pathname(__dir__)/"../../workflows/automerge-dependabot.yml")
+                 .fetch("jobs").fetch("automerge").fetch("steps").first.fetch("run")
+    Dir.mktmpdir do |directory|
+      Open3.capture2e(
+        { "GH_TOKEN" => "test", "GH_REPO" => "owner/repo", "RUNNER_TEMP" => directory },
+        "bash", "-euo", "pipefail", "-c", <<~SH
+          gh() {
+            if [[ "$1" == api ]]; then
+              echo '#{JSON.generate(data: { repository: { pullRequests: { nodes: pulls } } })}'
+            else
+              echo "$*"
+              [[ "$3" != "#{fail_on}" ]]
+            fi
+          }
+          #{script}
+        SH
+      )
+    end
+  end
 
   def fake_bundle(target)
     (target/"bin").mkpath

@@ -24,22 +24,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Set up Homebrew
+        id: set-up-homebrew
         uses: Homebrew/actions/setup-homebrew@b5774e604ae5b43db5b6eb59a831cb604f1ce660 # 2026.12.07.1
         with:
           stable: false
 
-      - name: Locate Homebrew library
-        id: homebrew-library
-        run: printf 'path=%s\n' "$(brew --repository)/Library/Homebrew" >> "${GITHUB_OUTPUT}"
-
-      - name: Set up Homebrew portable Ruby
-        uses: Homebrew/actions/setup-ruby@b5774e604ae5b43db5b6eb59a831cb604f1ce660 # 2026.12.07.1
+      # Caching all of vendor/bundle can overwrite Homebrew's versioned load paths in bundler/setup.rb.
+      - name: Cache Homebrew gems
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          bundler-cache: true
-          portable-ruby: true
-          working-directory: ${{ steps.homebrew-library.outputs.path }}
-        env:
-          BUNDLE_WITH: style
+          path: ${{ steps.set-up-homebrew.outputs.gems-path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-style-${{ steps.set-up-homebrew.outputs.gems-hash }}
 
       - name: Check out shared configuration
         run: |
@@ -69,37 +64,20 @@ jobs:
 
   generate-matrix:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       matrix: ${{ steps.generate-matrix.outputs.matrix }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Generate repository matrix
         id: generate-matrix
+        run: bash .github/scripts/repository-matrix.sh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          curl --fail --silent --show-error --location \
-            --header "Accept: application/vnd.github+json" \
-            --header "Authorization: Bearer ${GH_TOKEN}" \
-            --header "X-GitHub-Api-Version: 2022-11-28" \
-            --output "${RUNNER_TEMP}/repositories.json" \
-            "https://api.github.com/users/${GITHUB_REPOSITORY_OWNER}/repos?per_page=100&type=owner"
-
-          repositories=()
-          while IFS= read -r repository; do
-            if curl --fail --silent --location --output /dev/null \
-                    "https://raw.githubusercontent.com/${repository}/HEAD/.ruby-version" ||
-               curl --fail --silent --location --output /dev/null \
-                    "https://raw.githubusercontent.com/${repository}/HEAD/.github/dependabot.yml"
-            then
-              repositories+=("${repository}")
-            fi
-          done < <(
-            jq -r \
-              '.[] | select(.fork == false and .archived == false and .private == false) | .full_name' \
-              "${RUNNER_TEMP}/repositories.json"
-          )
-          printf 'matrix=' >> "${GITHUB_OUTPUT}"
-          jq -cn '$ARGS.positional' --args -- "${repositories[@]}" >> "${GITHUB_OUTPUT}"
 
   sync:
     needs: [generate-matrix, test]
@@ -159,11 +137,7 @@ jobs:
           GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
         working-directory: target
         run: |
-          if [[ -z "${GH_TOKEN}" ]]; then
-            echo "::notice::SYNC_TOKEN is not set; skipping push and pull request"
-            exit
-          fi
-
+          : "${GH_TOKEN:?SYNC_TOKEN is not set}"
           gh auth setup-git
           if git ls-remote --exit-code --heads origin sync-shared-config &>/dev/null; then
             git remote set-branches --add origin sync-shared-config
@@ -183,3 +157,22 @@ jobs:
           head: sync-shared-config
           title: Synchronise shared configuration
           body: Created automatically by the [`sync-shared-config`](https://github.com/MikeMcQuaid/.github/blob/HEAD/.github/workflows/sync-shared-config.yml) workflow.
+
+  report-failure:
+    needs: [generate-matrix, test, sync]
+    if: >-
+      github.event.repository.fork == false && github.event_name != 'pull_request' &&
+      !cancelled() && (failure() || needs.sync.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close failure issue
+        uses: Homebrew/actions/create-or-update-issue@b5774e604ae5b43db5b6eb59a831cb604f1ce660 # 2026.12.07.1
+        with:
+          title: ${{ github.workflow }} failed
+          body: |
+            [Run #${{ github.run_number }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}) failed.
+          update-existing: ${{ contains(needs.*.result, 'failure') }}
+          close-existing: ${{ needs.sync.result == 'success' }}
+          close-from-author: github-actions[bot]
