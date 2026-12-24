@@ -147,6 +147,7 @@ jobs:
           echo "pushed=true" >> "$GITHUB_OUTPUT"
 
       - name: Get or open sync pull request
+        id: pr
         if: steps.push.outputs.pushed == 'true'
         # TODO: Pin a released Homebrew/actions commit and add its version tag.
         uses: Homebrew/actions/get-or-create-pull-request@b5774e604ae5b43db5b6eb59a831cb604f1ce660
@@ -157,6 +158,14 @@ jobs:
           head: sync-shared-config
           title: Synchronise shared configuration
           body: Created automatically by the [`sync-shared-config`](https://github.com/MikeMcQuaid/.github/blob/HEAD/.github/workflows/sync-shared-config.yml) workflow.
+
+      - name: Enable auto-merge for new sync pull request
+        if: steps.pr.outputs.created == 'true'
+        env:
+          GH_REPO: ${{ matrix.repository }}
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          PR: ${{ steps.pr.outputs.number }}
+        run: gh pr merge "$PR" --auto --merge --match-head-commit "$(git -C target rev-parse HEAD)"
 
   report-failure:
     needs: [generate-matrix, test, sync]
