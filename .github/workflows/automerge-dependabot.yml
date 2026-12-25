@@ -2,7 +2,8 @@ name: Automerge Dependabot pull requests
 
 on:
   schedule:
-    - cron: "17 12 * * *" # Daily, after Friday's 08:00 UTC Dependabot updates.
+    - cron: "7 9-12 * * 5" # Four hourly runs after Dependabot's Friday 08:00 UTC updates.
+    - cron: "7 */6 * * 0-4,6" # Every six hours on other days.
   workflow_dispatch:
 
 permissions: {}
