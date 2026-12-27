@@ -1,22 +1,36 @@
 #!/bin/bash
 set -euo pipefail
 
-gh api --paginate "users/${GITHUB_REPOSITORY_OWNER}/repos?per_page=100&type=owner" \
-  --jq '.[] | select(.fork == false and .archived == false and .private == false) | .full_name' |
-  while IFS= read -r repository; do
-    for path in .ruby-version .github/dependabot.yml; do
-      status=$(curl --silent --show-error --location --output /dev/null --write-out '%{http_code}' \
-        "https://raw.githubusercontent.com/${repository}/HEAD/${path}")
-      case "$status" in
-        200)
-          echo "$repository"
-          break
-          ;;
-        404) ;;
-        *)
-          echo "::error::Could not check ${repository}/${path} (HTTP ${status})" >&2
-          exit 1
-          ;;
-      esac
-    done
-  done | jq -Rnr '"matrix=\([inputs] | tojson)"' >> "${GITHUB_OUTPUT}"
+for delay in 0 1 2 4 8 16; do
+  ((SECONDS + delay < 60)) || break
+  sleep "$delay"
+
+  # Buffer all pages so a failed attempt cannot publish a partial matrix.
+  # shellcheck disable=SC2016 # GitHub expands the GraphQL variables.
+  if pages=$(timeout 15 gh api graphql --paginate -f owner="${GITHUB_REPOSITORY_OWNER}" -f query='
+    query($owner: String!, $endCursor: String) {
+      repositoryOwner(login: $owner) {
+        repositories(
+          first: 100, after: $endCursor, ownerAffiliations: [OWNER],
+          visibility: PUBLIC, isFork: false, isArchived: false
+        ) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            nameWithOwner
+            ruby: object(expression: "HEAD:.ruby-version") { __typename }
+            dependabot: object(expression: "HEAD:.github/dependabot.yml") { __typename }
+          }
+        }
+      }
+    }'); then
+    jq -sr '
+      [.[].data.repositoryOwner.repositories.nodes[]
+       | select(.ruby.__typename == "Blob" or .dependabot.__typename == "Blob")
+       | .nameWithOwner]
+      | "matrix=\(tojson)"' <<< "$pages" >> "${GITHUB_OUTPUT}"
+    exit 0
+  fi
+done
+
+echo "::error::Could not generate repository matrix" >&2
+exit 1
