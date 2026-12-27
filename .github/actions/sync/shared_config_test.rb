@@ -145,6 +145,39 @@ class SharedConfigTest < Minitest::Test
     end
   end
 
+  def test_repository_matrix_retries_without_duplicating_partial_results
+    Dir.mktmpdir do |directory|
+      gh = Pathname(directory)/"gh"
+      gh.write(<<~SH)
+        #!/bin/bash
+        [[ "$1 $2" == "api graphql" && "$*" == *--paginate* ]] || exit 1
+        echo '{"data":{"repositoryOwner":{"repositories":{"nodes":[
+          {"nameWithOwner":"owner/ruby","ruby":{"__typename":"Blob"}},
+          {"nameWithOwner":"owner/other","ruby":null,"dependabot":null}
+        ]}}}}'
+        if [[ ! -f attempted ]]; then
+          touch attempted
+          exit 1
+        fi
+        echo '{"data":{"repositoryOwner":{"repositories":{"nodes":[
+          {"nameWithOwner":"owner/dependabot","dependabot":{"__typename":"Blob"}}
+        ]}}}}'
+      SH
+      gh.chmod(0755)
+
+      output, status = Open3.capture2e(
+        {
+          "PATH"                    => "#{directory}:#{ENV.fetch("PATH")}",
+          "GITHUB_REPOSITORY_OWNER" => "owner",
+          "GITHUB_OUTPUT"           => "output",
+        },
+        "bash", (Pathname(__dir__)/"../../scripts/repository-matrix.sh").to_s, chdir: directory
+      )
+      assert_predicate status, :success?, output
+      assert_equal 'matrix=["owner/ruby","owner/dependabot"]', (Pathname(directory)/"output").read.chomp
+    end
+  end
+
   def test_automerge_only_merges_ready_dependabot_pull_requests
     pull = {
       author:            { __typename: "Bot", login: "dependabot" },
