@@ -35,15 +35,22 @@ jobs:
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       needs.generate-matrix.outputs.matrix != '[]'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
-        repository: ${{ fromJSON(needs.generate-matrix.outputs.matrix) }}
+        include: ${{ fromJSON(needs.generate-matrix.outputs.matrix) }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Automerge Dependabot pull requests
         env:
           GH_REPO: ${{ matrix.repository }}
           GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          JEKYLL_TESTS: ${{ matrix.jekyll_tests }}
         shell: bash -euo pipefail {0}
         run: |
           : "${GH_TOKEN:?SYNC_TOKEN is not set}"
@@ -76,7 +83,7 @@ jobs:
             elif [[ "$checks" != SUCCESS ]]; then
               echo "::error::Checks failed for ${GH_REPO}#${number}"
               failed=1
-            elif [[ "$enabled" == false ]] && ! gh pr merge "$number" --auto --merge --match-head-commit "$sha"; then
+            elif [[ "$enabled" == false ]] && ! bash .github/scripts/merge-pull-request.sh "$number" "$sha"; then
               echo "::error::Could not automerge ${GH_REPO}#${number}"
               failed=1
             fi

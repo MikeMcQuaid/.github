@@ -1,0 +1,20 @@
+# Only migrate these original workflow steps. Leave customised commands alone.
+script/select-xcode: |
+  xcode="$(find /Applications -maxdepth 1 -name 'Xcode*27*.app' -print | sort -rV | head -1)"
+  if [[ -z "${xcode}" ]]; then
+    echo "::error::Xcode 27.2 or later is not installed on this runner image."
+    exit 1
+  fi
+  sudo xcode-select -s "${xcode}/Contents/Developer"
+  xcodebuild -version
+  xcodebuild -version | awk '/^Xcode / { split($2, v, "."); exit !(v[1] > 27 || (v[1] == 27 && v[2] >= 2)) }'
+script/select-xcode 27.2: |
+  xcode="$(find /Applications -maxdepth 1 -name 'Xcode*27.2*.app' -print -quit)"
+  xcode="${xcode:-/Applications/Xcode.app}"
+  if [[ ! -d "${xcode}" ]]; then
+    echo "::error::Xcode 27.2 is not installed on this runner image."
+    exit 1
+  fi
+  sudo xcode-select -s "${xcode}/Contents/Developer"
+  xcodebuild -version
+  [[ "$(xcodebuild -version)" == $'Xcode 27.2\n'* ]]

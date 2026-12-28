@@ -19,14 +19,21 @@ for delay in 0 1 2 4 8 16; do
             nameWithOwner
             ruby: object(expression: "HEAD:.ruby-version") { __typename }
             dependabot: object(expression: "HEAD:.github/dependabot.yml") { __typename }
+            workflows: object(expression: "HEAD:.github/workflows") { __typename }
+            gemfile: object(expression: "HEAD:Gemfile") { __typename }
+            docker: object(expression: "HEAD:Dockerfile") { __typename }
+            swift: object(expression: "HEAD:Package.swift") { __typename }
+            rakefile: object(expression: "HEAD:Rakefile") { ... on Blob { text } }
           }
         }
       }
     }'); then
     jq -sr '
       [.[].data.repositoryOwner.repositories.nodes[]
-       | select(.ruby.__typename == "Blob" or .dependabot.__typename == "Blob")
-       | .nameWithOwner]
+       | select(.workflows.__typename == "Tree" or
+                any(.ruby, .dependabot, .gemfile, .docker, .swift; .__typename == "Blob"))
+       | {repository: .nameWithOwner,
+          jekyll_tests: ((.rakefile.text // "") | test("(^|\n)\\s*task\\s+test:\\s*:jekyll\\b"))}]
       | "matrix=\(tojson)"' <<< "$pages" >> "${GITHUB_OUTPUT}"
     exit 0
   fi

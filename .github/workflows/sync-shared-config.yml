@@ -56,9 +56,6 @@ jobs:
       - name: Set up Ruby
         uses: Homebrew/actions/setup-ruby@0b16b605ebbe8881267b416ec353d8c56db035f2 # 2026.12.16.1
 
-      - name: Install test dependencies
-        run: gem install minitest --no-document
-
       - name: Test shared configuration
         run: ruby .github/actions/sync/shared_config_test.rb
 
@@ -86,7 +83,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        repository: ${{ fromJSON(needs.generate-matrix.outputs.matrix) }}
+        include: ${{ fromJSON(needs.generate-matrix.outputs.matrix) }}
     steps:
       - name: Set up Homebrew
         uses: Homebrew/actions/setup-homebrew@0b16b605ebbe8881267b416ec353d8c56db035f2 # 2026.12.16.1
@@ -106,7 +103,10 @@ jobs:
       - name: Clone target repository
         env:
           TARGET_REPOSITORY: ${{ matrix.repository }}
-        run: git clone --depth=1 "https://github.com/${TARGET_REPOSITORY}.git" target
+        run: |
+          # Include root manifests without downloading site media or Unity assets.
+          git clone --depth=1 --filter=blob:none --sparse "https://github.com/${TARGET_REPOSITORY}.git" target
+          git -C target sparse-checkout set .github bin script
 
       - name: Synchronise configuration
         id: synchronise
@@ -125,32 +125,52 @@ jobs:
           git -C target commit --message "Synchronise shared configuration"
           printf 'pull_request=true\n' >> "${GITHUB_OUTPUT}"
 
-      - name: Push sync branch
-        id: push
+      - name: Find sync pull request
+        id: find
         if: >-
           github.actor != 'dependabot[bot]' &&
           github.event.repository.fork == false &&
-          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
-          steps.synchronise.outputs.pull_request == 'true'
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        uses: Homebrew/actions/get-or-create-pull-request@0b16b605ebbe8881267b416ec353d8c56db035f2 # 2026.12.16.1
+        with:
+          repository: ${{ matrix.repository }}
+          read-token: ${{ secrets.SYNC_TOKEN }}
+          head: sync-shared-config
+          create-if-missing: false
+
+      - name: Push sync branch
+        id: push
+        if: steps.find.outcome == 'success'
         env:
           GH_REPO: ${{ matrix.repository }}
           GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          PR: ${{ steps.find.outputs.number }}
+          HAS_CHANGES: ${{ steps.synchronise.outputs.pull_request }}
         working-directory: target
         run: |
           : "${GH_TOKEN:?SYNC_TOKEN is not set}"
+          if [[ "$HAS_CHANGES" != true ]]; then
+            if [[ -n "$PR" ]]; then
+              gh pr close "$PR" --delete-branch
+            fi
+            exit 0
+          fi
+
           gh auth setup-git
           if git ls-remote --exit-code --heads origin sync-shared-config &>/dev/null; then
             git remote set-branches --add origin sync-shared-config
             git fetch origin refs/heads/sync-shared-config:refs/remotes/origin/sync-shared-config
+            if [[ -n "$PR" ]] && git diff --quiet origin/sync-shared-config HEAD; then
+              exit 0
+            fi
           fi
           git push --set-upstream --force-with-lease origin sync-shared-config
           echo "pushed=true" >> "$GITHUB_OUTPUT"
 
       - name: Get or open sync pull request
         id: pr
-        if: steps.push.outputs.pushed == 'true'
-        # TODO: Pin a released Homebrew/actions commit and add its version tag.
-        uses: Homebrew/actions/get-or-create-pull-request@0b16b605ebbe8881267b416ec353d8c56db035f2
+        if: steps.push.outputs.pushed == 'true' && steps.find.outputs.number == ''
+        uses: Homebrew/actions/get-or-create-pull-request@0b16b605ebbe8881267b416ec353d8c56db035f2 # 2026.12.16.1
         with:
           repository: ${{ matrix.repository }}
           read-token: ${{ secrets.SYNC_TOKEN }}
@@ -159,13 +179,15 @@ jobs:
           title: Synchronise shared configuration
           body: Created automatically by the [`sync-shared-config`](https://github.com/MikeMcQuaid/.github/blob/HEAD/.github/workflows/sync-shared-config.yml) workflow.
 
-      - name: Enable auto-merge for new sync pull request
+      - name: Automerge new sync pull request
         if: steps.pr.outputs.created == 'true'
+        timeout-minutes: 20
         env:
           GH_REPO: ${{ matrix.repository }}
           GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          JEKYLL_TESTS: ${{ matrix.jekyll_tests }}
           PR: ${{ steps.pr.outputs.number }}
-        run: gh pr merge "$PR" --auto --merge --match-head-commit "$(git -C target rev-parse HEAD)"
+        run: bash .github/scripts/merge-pull-request.sh "$PR" "$(git -C target rev-parse HEAD)" --wait
 
   report-failure:
     needs: [generate-matrix, test, sync]
