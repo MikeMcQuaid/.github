@@ -103,6 +103,25 @@ class SharedConfigTest < Minitest::Test
     end
   end
 
+  def test_jekyll_runs_from_the_checkout_when_invoked_elsewhere
+    Dir.mktmpdir do |directory|
+      target = Pathname(directory).realpath/"site"
+      system("git", "init", "--quiet", target.to_s, exception: true)
+      (target/"Gemfile").write("gem 'jekyll'\n")
+      run_sync(target)
+      bundle_log, bundle_executable = fake_bundle(target)
+      bundle_executable.chmod(0755)
+
+      output, status = Open3.capture2e(
+        { "PATH" => "#{target}/bin:#{ENV.fetch("PATH")}" },
+        (target/"bin/jekyll").to_s, "build", chdir: directory
+      )
+      assert_predicate status, :success?, output
+      assert_path_exists bundle_log
+      assert_equal ["#{target}/vendor/bundle", "exec", "jekyll", "build"], bundle_log.readlines(chomp: true)
+    end
+  end
+
   def test_excludes_the_jekyll_launcher_when_other_files_in_bin_are_published
     Dir.mktmpdir do |directory|
       target = Pathname(directory)
@@ -116,23 +135,22 @@ class SharedConfigTest < Minitest::Test
     end
   end
 
-  def test_migrates_only_known_xcode_steps_and_keeps_the_exact_version
-    YAML.safe_load_file(Pathname(__dir__)/"inline-xcode.yml").each do |command, script|
+  def test_syncs_the_xcode_script_without_editing_workflows
+    ["script/select-xcode", "script/select-xcode 27.2"].each do |command|
       Dir.mktmpdir do |directory|
-        target = Pathname(directory)/"target"
-        (target/".github/workflows").mkpath
+        target = Pathname(directory)
         workflow = target/".github/workflows/build.yaml"
-        indented = script.gsub(/^/, "          ")
-        step = "        run: |\n#{indented}"
-        custom = "#{step}\n          echo custom\n"
-        workflow.write("#{step}#{custom}#{step}")
+        workflow.dirname.mkpath
+        contents = "      - name: Select Xcode\n        run: #{command}\n"
+        workflow.write(contents)
+        script = target/"script/select-xcode"
 
         run_sync(target)
-        (target/"script/select-xcode").write("outdated\n")
+        assert_predicate script, :executable?
+        script.write("outdated\n")
         run_sync(target)
-        assert_predicate target/"script/select-xcode", :executable?
-        assert_includes (target/"script/select-xcode").read, "xcode-select"
-        assert_equal "        run: #{command}\n#{custom}        run: #{command}\n", workflow.read
+        assert_equal (Pathname(__dir__)/"script/select-xcode").read, script.read
+        assert_equal contents, workflow.read
       end
     end
   end
@@ -445,11 +463,11 @@ class SharedConfigTest < Minitest::Test
 
   def fake_bundle(target)
     (target/"bin").mkpath
-    bundle_log = target/"bundle.log"
     (target/"bin/bundle").write(<<~RUBY)
-      File.write(#{bundle_log.to_s.dump}, ([ENV.fetch("BUNDLE_PATH")] + ARGV).join("\n"))
+      #!#{Gem.ruby}
+      File.write("bundle.log", ([ENV.fetch("BUNDLE_PATH")] + ARGV).join("\n"))
     RUBY
-    [bundle_log, target/"bin/bundle"]
+    [target/"bundle.log", target/"bin/bundle"]
   end
 
   def run_sync(target, *arguments)
