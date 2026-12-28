@@ -50,18 +50,10 @@ if gemfile.file? && gemfile.read.match?(/^[ \t]*gem(?:\s+|\(\s*)["']jekyll["']/)
   end
 end
 
-# Replace only the known inline scripts, preserving workflow comments and action pins.
-commands = YAML.safe_load_file(Pathname(__dir__)/"inline-xcode.yml").invert
-workflows.each do |workflow|
-  contents = workflow.read
-  updated = contents.gsub(/^ {8}run: \|\n((?:\n* {10}.*\n?)+)/) do |step|
-    command = commands[Regexp.last_match(1).gsub(/^ {10}/, "")]
-    command ? "        run: #{command}\n" : step
-  end
-  workflow.write(updated) if updated != contents
-  scripts << "script/select-xcode" if updated.match?(%r{^ +run: script/select-xcode(?: |$)})
+if workflows.any? { |workflow| workflow.read.match?(%r{^ +run: script/select-xcode(?: |$)}) }
+  scripts << "script/select-xcode"
 end
-scripts.uniq.each do |script|
+scripts.each do |script|
   path = target/script
   path.dirname.mkpath
   path.write((Pathname(__dir__)/script).read)

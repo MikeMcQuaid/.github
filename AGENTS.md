@@ -20,7 +20,8 @@
   can push branches and merge pull requests across repositories.
 - When the Rake test task builds Jekyll, both sync and Dependabot merges
   require the `tests` job in `tests.yml` to pass on the exact PR commit.
-- `SYNC_TOKEN` needs permission to read the sites’ Actions runs and
-  to update workflow files when migrating Xcode selection.
+- `SYNC_TOKEN` needs permission to read the sites’ Actions runs. Keep
+  workflow edits in the target repositories so the token does not need
+  the `workflow` scope. Sync `script/select-xcode` where workflows use it.
 - Run `ruby .github/actions/sync/shared_config_test.rb` for sync changes
   and `actionlint` for workflow changes.
