@@ -12,11 +12,25 @@ class SharedConfigTest < Minitest::Test
     Dir.mktmpdir do |directory|
       target = Pathname(directory)
       (target/".ruby-version").write("3.1.2\n")
+      (target/"Gemfile").write("ruby file: \".ruby-version\"\n\ngem \"jekyll\"\n")
+      brewfile = "brew \"ruby\", version_file: \".ruby-version\"\n"
+      (target/"Brewfile").write(brewfile)
 
       run_sync(target)
 
       assert_equal "#{RUBY_VERSION}\n", (target/".ruby-version").read
+      assert_includes (target/"Gemfile").read, "ruby \"~> #{RUBY_VERSION}\""
+      assert_includes (target/"Gemfile").read, "\n\ngem \"jekyll\"\n"
+      assert_equal brewfile, (target/"Brewfile").read
       refute_path_exists target/".github/dependabot.yml"
+
+      (target/"Gemfile").write("ruby \"~> 3.1.2\" # Synced from MikeMcQuaid/.github\n")
+      run_sync(target)
+      assert_includes (target/"Gemfile").read, "ruby \"~> #{RUBY_VERSION}\""
+
+      (target/"Gemfile").write("ruby \">= 3.1\"\n")
+      run_sync(target)
+      assert_equal "ruby \">= 3.1\"\n", (target/"Gemfile").read
     end
   end
 
@@ -24,14 +38,121 @@ class SharedConfigTest < Minitest::Test
     Dir.mktmpdir do |directory|
       target = Pathname(directory)
       (target/".ruby-version").write("99.0.0\n")
-      (target/"Gemfile").write("source \"https://rubygems.org\"\n")
+      (target/"Gemfile").write("ruby file: \".ruby-version\"\n")
       (target/"Gemfile.lock").write("BUNDLED WITH\n   4.0.0\n")
       bundle_log, bundle_executable = fake_bundle(target)
 
       run_sync(target, bundle_executable)
 
       assert_equal "99.0.0\n", (target/".ruby-version").read
+      assert_equal "ruby file: \".ruby-version\"\n", (target/"Gemfile").read
       refute_path_exists bundle_log
+    end
+  end
+
+  def test_seeds_dependabot_only_for_detected_ecosystems
+    Dir.mktmpdir do |directory|
+      target = Pathname(directory)
+      config = target/".github/dependabot.yml"
+      (target/".github/workflows").mkpath
+      (target/".github/workflows/README.md").write("")
+      run_sync(target)
+      refute_path_exists config
+
+      (target/".github/workflows/ci.yaml").write("---\n")
+      run_sync(target)
+      assert_equal ["github-actions"],
+                   YAML.safe_load_file(config).fetch("updates").map { |update| update.fetch("package-ecosystem") }
+      refute_path_exists target/"script/select-xcode"
+
+      config.unlink
+      (target/"Dockerfile").write("")
+      (target/"Gemfile").write("")
+      (target/"Gemfile.lock").write("")
+      run_sync(target)
+      assert_equal %w[bundler docker github-actions],
+                   YAML.safe_load_file(config).fetch("updates").map { |update| update.fetch("package-ecosystem") }
+    end
+  end
+
+  def test_detects_jekyll_and_preserves_a_launcher_that_checks_git_hooks
+    Dir.mktmpdir do |directory|
+      target = Pathname(directory)
+      launcher = target/"bin/jekyll"
+      bootstrap = target/"script/bootstrap"
+      (target/"Gemfile").write("# gem 'jekyll'\ngem 'jekyll-seo-tag'\n")
+      run_sync(target)
+      refute_path_exists launcher
+      refute_path_exists bootstrap
+
+      ["gem 'jekyll', '~> 4.0'", 'gem "jekyll"'].each do |gem|
+        (target/"Gemfile").write("#{gem}\n")
+        run_sync(target)
+        assert_predicate launcher, :executable?
+        assert_includes launcher.read, "bundle exec jekyll"
+        assert_predicate bootstrap, :executable?
+        assert_includes bootstrap.read, "brew bundle --check --install env"
+        launcher.unlink
+      end
+
+      launcher.write("git config --get core.hooksPath\n")
+      bootstrap.write("old bootstrap\n")
+      run_sync(target)
+      assert_equal "git config --get core.hooksPath\n", launcher.read
+      assert_includes bootstrap.read, "brew bundle --check --install env"
+    end
+  end
+
+  def test_excludes_the_jekyll_launcher_when_other_files_in_bin_are_published
+    Dir.mktmpdir do |directory|
+      target = Pathname(directory)
+      (target/"Gemfile").write("gem 'jekyll'\n")
+      config = target/"_config.yml"
+      config.write("exclude:\n  - bin/dev\n  - bin/setup\ninclude:\n  - bin/download\n")
+
+      2.times { run_sync(target) }
+
+      assert_equal "exclude:\n  - bin/jekyll\n  - bin/dev\n  - bin/setup\ninclude:\n  - bin/download\n", config.read
+    end
+  end
+
+  def test_migrates_only_known_xcode_steps_and_keeps_the_exact_version
+    YAML.safe_load_file(Pathname(__dir__)/"inline-xcode.yml").each do |command, script|
+      Dir.mktmpdir do |directory|
+        target = Pathname(directory)/"target"
+        (target/".github/workflows").mkpath
+        workflow = target/".github/workflows/build.yaml"
+        indented = script.gsub(/^/, "          ")
+        step = "        run: |\n#{indented}"
+        custom = "#{step}\n          echo custom\n"
+        workflow.write("#{step}#{custom}#{step}")
+
+        run_sync(target)
+        (target/"script/select-xcode").write("outdated\n")
+        run_sync(target)
+        assert_predicate target/"script/select-xcode", :executable?
+        assert_includes (target/"script/select-xcode").read, "xcode-select"
+        assert_equal "        run: #{command}\n#{custom}        run: #{command}\n", workflow.read
+      end
+    end
+  end
+
+  def test_select_xcode_checks_the_installed_version
+    [
+      ["27.1", [], false],
+      ["27.10", [], true],
+      ["27.2", ["27.2"], true],
+      ["27.10", ["27.2"], false],
+    ].each do |version, arguments, expected|
+      output, status = Open3.capture2e(
+        "bash", "-c", <<~SH, "bash", *arguments
+          find() { echo /Applications/Xcode_27.2.app; }
+          sudo() { [[ "$*" == "xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer" ]]; }
+          xcodebuild() { echo "Xcode #{version}"; echo "Build version 18B"; }
+          source "#{__dir__}/script/select-xcode"
+        SH
+      )
+      assert_equal expected, status.success?, output
     end
   end
 
@@ -110,6 +231,8 @@ class SharedConfigTest < Minitest::Test
         output, error, status = Open3.capture3(
           {
             "GH_TOKEN"            => "test",
+            "HAS_CHANGES"         => "true",
+            "PR"                  => existing_branch ? "42" : "",
             "GIT_CONFIG_GLOBAL"   => File::NULL,
             "GIT_AUTHOR_NAME"     => "Test",
             "GIT_AUTHOR_EMAIL"    => "test@example.com",
@@ -124,20 +247,46 @@ class SharedConfigTest < Minitest::Test
             git push origin main
             if #{existing_branch}; then
               git switch --create sync-shared-config
-              git -c commit.gpgsign=false commit --allow-empty --message old
+              echo old > config
+              git add config
+              git -c commit.gpgsign=false commit --message old
               git push origin sync-shared-config
             fi
             cd ..
             git clone --depth=1 "file://${PWD}/remote.git" target
             cd target
             git switch --create sync-shared-config
-            git -c commit.gpgsign=false commit --allow-empty --message updated
+            echo updated > config
+            git add config
+            git -c commit.gpgsign=false commit --message updated
 
             export GITHUB_OUTPUT="$PWD/push-output"
-            gh() { [[ "$*" == "auth setup-git" ]]; }
-            #{push_branch_script}
+            gh() {
+              if [[ "$*" == "pr close 42 --delete-branch" ]]; then
+                touch closed
+              else
+                [[ "$*" == "auth setup-git" ]]
+              fi
+            }
+            reconcile() (
+              #{push_branch_script}
+            )
+            reconcile
             grep -qx pushed=true "$GITHUB_OUTPUT"
-            test "$(git rev-parse HEAD)" = "$(git ls-remote origin refs/heads/sync-shared-config | cut -f1)"
+            pushed=$(git rev-parse HEAD)
+            test "$pushed" = "$(git ls-remote origin refs/heads/sync-shared-config | cut -f1)"
+
+            # A different commit with the same tree should not restart CI.
+            : > "$GITHUB_OUTPUT"
+            git -c commit.gpgsign=false commit --allow-empty --message rerun
+            PR=42 reconcile
+            test ! -s "$GITHUB_OUTPUT"
+            test "$pushed" = "$(git ls-remote origin refs/heads/sync-shared-config | cut -f1)"
+            test ! -f closed
+
+            HAS_CHANGES="" reconcile
+            test ! -s "$GITHUB_OUTPUT"
+            if #{existing_branch}; then test -f closed; else test ! -f closed; fi
           SH
         )
         assert status.success?, "#{output}#{error}"
@@ -153,6 +302,12 @@ class SharedConfigTest < Minitest::Test
         [[ "$1 $2" == "api graphql" && "$*" == *--paginate* ]] || exit 1
         echo '{"data":{"repositoryOwner":{"repositories":{"nodes":[
           {"nameWithOwner":"owner/ruby","ruby":{"__typename":"Blob"}},
+          {"nameWithOwner":"owner/game","workflows":{"__typename":"Tree"}},
+          {"nameWithOwner":"owner/site","gemfile":{"__typename":"Blob"},
+           "rakefile":{"text":"# Site tests\\ntask test:  :jekyll do"}},
+          {"nameWithOwner":"owner/container","docker":{"__typename":"Blob"},
+           "rakefile":{"text":"# task test: :jekyll"}},
+          {"nameWithOwner":"owner/app","swift":{"__typename":"Blob"}},
           {"nameWithOwner":"owner/other","ruby":null,"dependabot":null}
         ]}}}}'
         if [[ ! -f attempted ]]; then
@@ -174,7 +329,10 @@ class SharedConfigTest < Minitest::Test
         "bash", (Pathname(__dir__)/"../../scripts/repository-matrix.sh").to_s, chdir: directory
       )
       assert_predicate status, :success?, output
-      assert_equal 'matrix=["owner/ruby","owner/dependabot"]', (Pathname(directory)/"output").read.chomp
+      matrix = JSON.parse((Pathname(directory)/"output").read.delete_prefix("matrix="))
+      assert_equal %w[owner/ruby owner/game owner/site owner/container owner/app owner/dependabot],
+                   matrix.map { |entry| entry.fetch("repository") }
+      assert_equal [false, false, true, false, false, false], matrix.map { |entry| entry.fetch("jekyll_tests") }
     end
   end
 
@@ -208,25 +366,77 @@ class SharedConfigTest < Minitest::Test
     output, status = run_automerge(pull.merge(number: 9), pull, fail_on: 9)
     refute_predicate status, :success?
     assert_includes output, "pr merge 1 "
+
+    output, status = run_automerge(pull.merge(statusCheckRollup: nil), jekyll_tests: true)
+    refute_includes output, "pr merge"
+    assert_predicate status, :success?, output
+  end
+
+  def test_website_sync_waits_for_the_jekyll_job_on_the_pushed_commit
+    script = YAML.safe_load_file(Pathname(__dir__)/"../../workflows/sync-shared-config.yml")
+                 .fetch("jobs").fetch("sync").fetch("steps").last.fetch("run")
+    %w[success failure skipped cancelled].each do |conclusion|
+      jobs = [{ name: "other", conclusion: "success" }, { name: "tests", conclusion: }]
+      Dir.mktmpdir do |directory|
+        output, status = Open3.capture2e(
+          { "GH_REPO" => "owner/site", "JEKYLL_TESTS" => "true", "PR" => "12", "RUNNER_TEMP" => directory },
+          "bash", "-euo", "pipefail", "-c", <<~SH
+            git() { echo abc; }
+            sleep() { [[ ! -f "$RUNNER_TEMP/waited" ]] && touch "$RUNNER_TEMP/waited"; }
+            gh() {
+              case "$1 $2" in
+                "api repos/$GH_REPO/actions/workflows/tests.yml/runs?event=pull_request&head_sha=abc&per_page=1")
+                  if [[ -f "$RUNNER_TEMP/waited" ]]; then
+                    jq -r "$4" <<< '{"workflow_runs":[{"id":77}]}'
+                  else
+                    jq -r "$4" <<< '{"workflow_runs":[]}'
+                  fi ;;
+                "api repos/$GH_REPO/actions/runs/77/jobs")
+                  jq -r "$4" <<< '#{JSON.generate(jobs:)}' ;;
+                "pr merge") echo "$*" ;;
+                *) exit 1 ;;
+              esac
+            }
+            export -f gh sleep
+            #{script}
+          SH
+        )
+        if conclusion == "success"
+          assert_predicate status, :success?, output
+          assert_includes output, "pr merge 12 --merge --match-head-commit abc"
+        else
+          refute_predicate status, :success?
+          refute_includes output, "pr merge"
+        end
+      end
+    end
   end
 
   private
 
-  def run_automerge(*pulls, fail_on: nil)
+  def run_automerge(*pulls, fail_on: nil, jekyll_tests: false)
     script = YAML.safe_load_file(Pathname(__dir__)/"../../workflows/automerge-dependabot.yml")
-                 .fetch("jobs").fetch("automerge").fetch("steps").first.fetch("run")
+                 .fetch("jobs").fetch("automerge").fetch("steps").last.fetch("run")
     Dir.mktmpdir do |directory|
       Open3.capture2e(
-        { "GH_TOKEN" => "test", "GH_REPO" => "owner/repo", "RUNNER_TEMP" => directory },
+        {
+          "GH_TOKEN"     => "test",
+          "GH_REPO"      => "owner/repo",
+          "JEKYLL_TESTS" => jekyll_tests.to_s,
+          "RUNNER_TEMP"  => directory,
+        },
         "bash", "-euo", "pipefail", "-c", <<~SH
           gh() {
-            if [[ "$1" == api ]]; then
+            if [[ "$1 $2" == "api graphql" ]]; then
               echo '#{JSON.generate(data: { repository: { pullRequests: { nodes: pulls } } })}'
+            elif [[ "$1" == api ]]; then
+              return 0
             else
               echo "$*"
               [[ "$3" != "#{fail_on}" ]]
             fi
           }
+          export -f gh
           #{script}
         SH
       )

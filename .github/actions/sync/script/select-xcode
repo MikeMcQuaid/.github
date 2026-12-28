@@ -1,0 +1,24 @@
+#!/bin/bash
+# Synced from MikeMcQuaid/.github. Edit the shared script there.
+set -euo pipefail
+
+# Prefer the newest Xcode 27 unless the project needs an exact release.
+if [[ -n "${1:-}" ]]; then
+  xcode="$(find /Applications -maxdepth 1 -name "Xcode*$1*.app" -print -quit)"
+  xcode="${xcode:-/Applications/Xcode.app}"
+else
+  xcode="$(find /Applications -maxdepth 1 -name 'Xcode*27*.app' -print | sort -rV | head -1)"
+fi
+if [[ -z "$xcode" ]]; then
+  echo "::error::Xcode 27.2 or later is not installed on this runner image."
+  exit 1
+fi
+
+sudo xcode-select -s "$xcode/Contents/Developer"
+version="$(xcodebuild -version)"
+echo "$version"
+if [[ -n "${1:-}" ]]; then
+  [[ "${version%%$'\n'*}" == "Xcode $1" ]]
+else
+  awk '/^Xcode / { split($2, v, "."); ok = v[1] > 27 || (v[1] == 27 && v[2] >= 2) } END { exit !ok }' <<<"$version"
+fi
