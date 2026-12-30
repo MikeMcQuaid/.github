@@ -16,22 +16,30 @@ gemfile_lock = target/"Gemfile.lock"
 workflows = target.glob(".github/workflows/*.{yml,yaml}")
 
 # Match an existing Ruby version to the running Ruby without downgrading a newer target.
-shared_ruby_version = "#{RUBY_VERSION}\n"
-sync_ruby_version = ruby_version.file? &&
-                    Gem::Version.new(shared_ruby_version.chomp) >= Gem::Version.new(ruby_version.read.chomp)
-if sync_ruby_version
-  ruby_version.write(shared_ruby_version)
-  # Allow Homebrew to install newer patches between weekly syncs.
-  if gemfile.file?
-    contents = gemfile.read
+sync_ruby_version = ruby_version.file? && Gem.ruby_version >= Gem::Version.new(ruby_version.read.chomp)
+ruby_version.write("#{RUBY_VERSION}\n") if sync_ruby_version
+
+gems = []
+if gemfile.file?
+  contents = gemfile.read
+  gems = contents.scan(/^[ \t]*gem(?:\s+|\(\s*)["']([^"']+)["']/).flatten
+  if sync_ruby_version
+    # Allow Homebrew to install newer patches between weekly syncs.
     updated = contents.sub(%r{^ruby (?:file: "\.ruby-version"|"~> [\d.]+" # Synced from MikeMcQuaid/\.github)$},
                            "ruby \"~> #{RUBY_VERSION}\" # Synced from MikeMcQuaid/.github")
+    if Gem.ruby_version >= Gem::Version.new("4.1") && gems.include?("jekyll") && gems.none?("eventmachine")
+      updated << <<~RUBY
+
+        # Use the Ruby 4.1 fix from eventmachine/eventmachine#1027 until it is released.
+        gem "eventmachine", github: "eventmachine/eventmachine", ref: "79f05e4c2853167c4f70fe39c1a9555ff04cf5f1"
+      RUBY
+    end
     gemfile.write(updated) if updated != contents
   end
 end
 
 scripts = []
-if gemfile.file? && gemfile.read.match?(/^[ \t]*gem(?:\s+|\(\s*)["']jekyll["']/)
+if gems.include?("jekyll")
   scripts << "script/bootstrap"
   launcher = target/"bin/jekyll"
   # Keep launchers that also check the project's Git hooks.

@@ -50,6 +50,32 @@ class SharedConfigTest < Minitest::Test
     end
   end
 
+  def test_pins_eventmachine_for_jekyll_on_ruby_4_1
+    Dir.mktmpdir do |directory|
+      target = Pathname(directory)
+      (target/".ruby-version").write("4.0.10\n")
+      gemfile = target/"Gemfile"
+      gemfile.write("gem 'jekyll'\n# gem 'eventmachine'\n")
+
+      run_sync(target)
+
+      synced = gemfile.read
+      if Gem.ruby_version >= Gem::Version.new("4.1")
+        assert_match(%r{^gem "eventmachine", github: "eventmachine/eventmachine", ref: "\h{40}"$}, synced)
+      else
+        refute_match(/^gem "eventmachine"/, synced)
+      end
+
+      run_sync(target)
+      assert_equal synced, gemfile.read
+
+      custom = "gem 'jekyll'\ngem('eventmachine', path: 'vendor/eventmachine')\n"
+      gemfile.write(custom)
+      run_sync(target)
+      assert_equal custom, gemfile.read
+    end
+  end
+
   def test_seeds_dependabot_only_for_detected_ecosystems
     Dir.mktmpdir do |directory|
       target = Pathname(directory)
@@ -88,6 +114,7 @@ class SharedConfigTest < Minitest::Test
       ["gem 'jekyll', '~> 4.0'", 'gem "jekyll"'].each do |gem|
         (target/"Gemfile").write("#{gem}\n")
         run_sync(target)
+        assert_equal "#{gem}\n", (target/"Gemfile").read
         assert_predicate launcher, :executable?
         assert_includes launcher.read, "bundle exec jekyll"
         assert_predicate bootstrap, :executable?
