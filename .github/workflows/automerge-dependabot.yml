@@ -100,7 +100,7 @@ jobs:
       issues: write
     steps:
       - name: Open, update or close failure issue
-        uses: Homebrew/actions/create-or-update-issue@0b16b605ebbe8881267b416ec353d8c56db035f2 # 2026.12.16.1
+        uses: Homebrew/actions/create-or-update-issue@8cb84bb24421587dec8b6428eaff69339e71b29c # 2026.12.28.1
         with:
           title: ${{ github.workflow }} failed
           body: |

@@ -25,7 +25,7 @@ jobs:
     steps:
       - name: Set up Homebrew
         id: set-up-homebrew
-        uses: Homebrew/actions/setup-homebrew@0b16b605ebbe8881267b416ec353d8c56db035f2 # 2026.12.16.1
+        uses: Homebrew/actions/setup-homebrew@8cb84bb24421587dec8b6428eaff69339e71b29c # 2026.12.28.1
         with:
           stable: false
 
@@ -54,7 +54,7 @@ jobs:
           HOMEBREW_DEVELOPER: 1
 
       - name: Set up Ruby
-        uses: Homebrew/actions/setup-ruby@0b16b605ebbe8881267b416ec353d8c56db035f2 # 2026.12.16.1
+        uses: Homebrew/actions/setup-ruby@8cb84bb24421587dec8b6428eaff69339e71b29c # 2026.12.28.1
 
       - name: Test shared configuration
         run: ruby .github/actions/sync/shared_config_test.rb
@@ -86,12 +86,12 @@ jobs:
         include: ${{ fromJSON(needs.generate-matrix.outputs.matrix) }}
     steps:
       - name: Set up Homebrew
-        uses: Homebrew/actions/setup-homebrew@0b16b605ebbe8881267b416ec353d8c56db035f2 # 2026.12.16.1
+        uses: Homebrew/actions/setup-homebrew@8cb84bb24421587dec8b6428eaff69339e71b29c # 2026.12.28.1
         with:
           stable: false
 
       - name: Set up Ruby
-        uses: Homebrew/actions/setup-ruby@0b16b605ebbe8881267b416ec353d8c56db035f2 # 2026.12.16.1
+        uses: Homebrew/actions/setup-ruby@8cb84bb24421587dec8b6428eaff69339e71b29c # 2026.12.28.1
 
       - name: Check out shared configuration
         run: |
@@ -131,7 +131,7 @@ jobs:
           github.actor != 'dependabot[bot]' &&
           github.event.repository.fork == false &&
           (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        uses: Homebrew/actions/get-or-create-pull-request@0b16b605ebbe8881267b416ec353d8c56db035f2 # 2026.12.16.1
+        uses: Homebrew/actions/get-or-create-pull-request@8cb84bb24421587dec8b6428eaff69339e71b29c # 2026.12.28.1
         with:
           repository: ${{ matrix.repository }}
           read-token: ${{ secrets.SYNC_TOKEN }}
@@ -170,7 +170,7 @@ jobs:
       - name: Get or open sync pull request
         id: pr
         if: steps.push.outputs.pushed == 'true' && steps.find.outputs.number == ''
-        uses: Homebrew/actions/get-or-create-pull-request@0b16b605ebbe8881267b416ec353d8c56db035f2 # 2026.12.16.1
+        uses: Homebrew/actions/get-or-create-pull-request@8cb84bb24421587dec8b6428eaff69339e71b29c # 2026.12.28.1
         with:
           repository: ${{ matrix.repository }}
           read-token: ${{ secrets.SYNC_TOKEN }}
@@ -199,7 +199,7 @@ jobs:
       issues: write
     steps:
       - name: Open, update or close failure issue
-        uses: Homebrew/actions/create-or-update-issue@0b16b605ebbe8881267b416ec353d8c56db035f2 # 2026.12.16.1
+        uses: Homebrew/actions/create-or-update-issue@8cb84bb24421587dec8b6428eaff69339e71b29c # 2026.12.28.1
         with:
           title: ${{ github.workflow }} failed
           body: |
